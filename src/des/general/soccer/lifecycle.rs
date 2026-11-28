@@ -240,7 +240,7 @@ fn transition_satisfies_contract(
         return false;
     }
 
-    let score_transition_is_valid = match action {
+    match action {
         MatchAction::HomeGoal => {
             after.away_score == before.away_score
                 && (after.home_score == before.home_score
@@ -266,9 +266,7 @@ fn transition_satisfies_contract(
         | MatchAction::Finish => {
             after.home_score == before.home_score && after.away_score == before.away_score
         }
-    };
-
-    score_transition_is_valid
+    }
 }
 
 impl Default for SoccerMatch {

@@ -1,0 +1,32 @@
+name: Recovery and deterministic controller proof
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  deterministic-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record checked-out tree and verify production layout
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          for f in Cargo.toml src/lib.rs src/des/general/soccer/lifecycle.rs README.md LICENSE-MIT LICENSE-APACHE; do
+            test -s "$f"
+          done
+          test -d tests
+      - run: rustc --version && cargo --version
+      - run: cargo fmt --all -- --check
+        working-directory: control-reference
+      - run: cargo clippy --all-targets -- -D warnings
+        working-directory: control-reference
+      - run: cargo test
+        working-directory: control-reference
+      - run: cargo run --release --example control_benchmark
+        working-directory: control-reference
