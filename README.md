@@ -1,81 +1,112 @@
-# Akrion deterministic soccer control foundation (candidate)
+<!-- BEGIN k8s-cluster-submodule-notice -->
+> [!NOTE]
+> **Canonical source.** This repository is the source of truth for its code. It
+> is also vendored as a **secondary** git submodule of
+> [ORESoftware/k8s-cluster](https://github.com/ORESoftware/k8s-cluster) at
+> `remote/submodules/soccer-sim-game-engine.rs` — make changes here, not in that submodule checkout.
+>
+> On disk: source clone `~/codes/ores/soccer-sim-game-engine.rs` · submodule checkout `~/codes/ores/k8s-cluster/remote/submodules/soccer-sim-game-engine.rs`.
+<!-- END k8s-cluster-submodule-notice -->
 
-This is a **new, small Rust library** in an otherwise empty source repository,
-implementing bounded research slices toward issues #33, #34 and #35.
-It is not a completed 11v11 engine, global collision-avoidance guarantee,
-production MPC, physics contact-resolution engine, or trained POMDP policy.
+# soccer_engine (soccer-sim-game-engine.rs)
 
-## Units, ownership, and pipeline
+Agnostic 2D soccer simulation + reinforcement-learning game engine. The soccer domain
+(match engine, rules, agents, planner, rotation, learning) extracted out of
+[`discrete-event-system.rs`](../discrete-event-system.rs) (`des_engine`), which supplies
+the generic optimization (formation LP solved by Clarabel/IPM, with deterministic fallback)
+and learning (neural MLP, policy-gradient, MDP/POMDP, PRNG, animation) primitives it builds on.
 
-- Positions and radii: metres; velocities: m/s; acceleration: m/s²; control
-  time step: seconds; vision half-angle: radians.
-- Observation layer: reads omniscient `World` exactly once, produces a
-  policy-facing `Observation` constrained by field of view, distance, basic
-  circular occlusion, and discrete reaction latency.
-- Policy boundary: accepts only observations, chooses hold / move / chase
-  visible ball. Policy cannot access `World` through its API.
-- Locomotion: generates strictly convex **2-variable single-tick** quadratic
-  coefficients over the translational model
-  `p_next=p+dt*v+0.5*dt²*a, v_next=v+dt*a`; linear inequalities conservatively
-  bound each acceleration/speed component by `limit/sqrt(2)`.
-- Reference solver: 96 deterministic cyclic halfspace projection passes. **It
-  finds a feasible point or returns an explicit failure; it is NOT a general
-  QP optimizer**. The prototype rolls this local solve forward for at most
-  20 ticks, but applies only the first acceleration.
-- Collision: broad-phase neighborhood reduction; for nearby, non-overlapping
-  circular proxies create tangent halfspaces around the nominal relative
-  position. Deliberate contact is exempted; overlap or undefined normals
-  trigger safe-braking fallback. Analytical swept-circle checks report contact
-  to a future deterministic physics engine rather than teleport or silently
-  suppress tackles.
-- Physics ownership: impulses, fouls, foot contact, ball dynamics, angular
-  inertia, yaw rate, fatigue, uncertainty, actual body contact and legal
-  tackle resolution have **NOT** been implemented.
+Transport-agnostic by design: construct a `SoccerMatch` / `SoccerRealtimeSession` and
+drive it directly (a desktop game does this) — no HTTP is required. The web servers
+(`dd-soccer-rs`, `dd-des-rs`) wrap it.
 
-The exterior of a disk is nonconvex. Tangent constraints plus one nominal
-trajectory are at best *local conservative approximations*. Discrete-time
-separation checks alone cannot exclude contact between steps. Other players
-may deviate from constant-velocity predictions.
+## Live demo server
 
-## Safety / fail-closed
-
-Invalid or nonfinite inputs are rejected. Invalid or infeasible QP candidates
-are not labeled feasible; the fallback applies bounded braking (no immediate
-teleportation of velocity to zero). Fallback braking **does not guarantee
-collision avoidance**, and contact should be handled by the physics engine.
-Do not use this prototype as a safety-critical real-world controller.
-
-## Run
-
-```bash
-cargo test
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo run --release --example control_benchmark
+```sh
+cargo run --bin main_soccer_live      # serves http://127.0.0.1:5055/?game=<uuid>
 ```
 
-The benchmark prints toolchain/OS/cpu metadata where available, one-player
-and 22-player timings and a deterministic control-bit checksum. It does not
-measure allocations, external solvers, GPUs, inference, real 22-agent physics
-or full collision crowding; those are remaining acceptance gates.
+Open `/?game=<uuid>` — the live 2D match UI reads the `?game=` id (minting + writing one
+to the address bar on first visit) and scopes its `/api/*` calls to that game.
 
-The deterministic scenarios cover constrained tracking, nominal separation,
-initial overlap, head-on, crossing, chasing, crowding, deliberate contact,
-swept tunneling, unseen ball, occlusion, latency and tactical re-planning.
-The source repository had no existing motion code to migrate; future
-integrations must be reviewed against the actual engine architecture.
+## Runtime flags (environment variables)
 
-## Next implementation gates
+All boolean flags accept `1` / `true` / `yes` / `on` (case-insensitive); anything else,
+or unset, is **off**.
 
-1. Integrate a **reviewed real QP solver** and expose warm/cold residual,
-   objective, tolerance, infeasibility and iteration budgets.
-2. Add angular inertia, heading and ball-at-feet constraints, deterministic
-   contact/impulse resolution, hard speed-circle evidence and scenario baselines.
-3. Add policy belief/history and visibility through moving occluders, learned
-   policy adapter and platform-wide source/data provenance.
-4. Add real 22-player solver benchmarks (p50/p95/p99, allocations,
-   feasibility/error rates), deterministic match checksums and profiled
-   selective vs all-agent control.
-5. Obtain owner agreement on Linear DEN-863/DEN-862 and deployment requirements.
+### Performance switches — both default OFF
 
-Keep issues #33–#35 open until those acceptance criteria are satisfied.
+| Flag | Default | Effect |
+|------|---------|--------|
+| `SOCCER_LIVE_STEP_TELEMETRY` | off | Per-tick step-timing log lines (`# soccer-sim/live step telemetry …`) to stderr. Real I/O cost on a busy engine — leave off unless profiling. |
+| `SOCCER_DECISION_TRACE_CAPTURE` | off | Capture every player's scored decision each tick for the live UI's **Pause & Analyze** tool / `GET /api/decision-trace`. Recording all 22 players per tick is real per-tick work — enable only when you want to analyze (with it off, Pause & Analyze is empty). |
+
+> A/B at a fixed kickoff state: logging on ≈ 50 ms/tick vs off ≈ 43 ms/tick. Both off is
+> the fast default; the remaining per-tick cost is the per-player decision (scales with
+> how congested play is).
+
+### Telemetry and structured logs
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `SOCCER_TELEMETRY_ENABLED` | auto | Enables the shared tracing subscriber; cluster jobs set this explicitly. |
+| `SOCCER_LOG_JSON` | off | Emit tracing events as newline-delimited JSON to stdout for Promtail/Loki. |
+| `SOCCER_RUST_LOG` | `info,soccer_engine=info` | Soccer-specific tracing filter; falls back to `RUST_LOG`. |
+| `SOCCER_CLUSTER_NAME` | local/unset | Cluster resource attribute for logs/traces. |
+| `SOCCER_OTEL_TRACES` | endpoint-driven | Enable OTLP/HTTP trace export. |
+| `SOCCER_OTEL_METRICS` | endpoint-driven | Enable OTLP/HTTP metric export. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Generic collector base URL; signal paths are derived automatically. |
+| `SOCCER_OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | `http://127.0.0.1:4318/v1/traces` | OTLP/HTTP trace endpoint when trace export is enabled. |
+| `SOCCER_OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | `http://127.0.0.1:4318/v1/metrics` | OTLP/HTTP metric endpoint when metric export is enabled. |
+
+Service and job binaries publish execution start/completion counters and duration
+histograms with bounded service/outcome attributes. In Kubernetes, the collector
+forwards traces and exposes OTLP metrics for Prometheus scraping.
+
+### Live server
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `HOST` / `PORT` | `0.0.0.0` / `8113` | Bind address for the `dd-soccer-rs` server (`main_soccer_live` binds 5055). |
+| `SOCCER_LIVE_MAX_GAMES` | engine default | Cap on concurrent live games. |
+| `SOCCER_LIVE_COACHING_FEEDBACK_PATH` | — | File path for persisted Pause-&-Analyze coaching notes. |
+
+### Tactical / debug toggles (disable a discipline to A/B its effect)
+
+| Flag | Effect when set |
+|------|-----------------|
+| `DD_SOCCER_DISABLE_ANTI_BUNCH` | Disable the anti-bunchball intent discipline. |
+| `DD_SOCCER_DISABLE_SPACING_NUDGE` | Disable the territorial-spacing nudge. |
+| `DD_SOCCER_DISABLE_DEFENSIVE_PUSHUP` | Disable the defensive line push-up. |
+| `DD_SOCCER_DISABLE_FORMATION_STAGGER` | Disable formation staggering. |
+| `SOCCER_FORMATION_LP_IPM` / `SOCCER_FORMATION_LP_INTERNAL_SIMPLEX` | Run the exact per-tick formation solve through fast Clarabel/IPM. **Default ON in optimized builds, OFF in debug**; if disabled, the tick uses a heuristic-anchor fallback. `SOCCER_FORMATION_LP_INTERNAL_SIMPLEX` is a legacy alias, not the solver choice. Use `SOCCER_FORMATION_LP_DETERMINISTIC=1` only for headless reproducibility; that routes to the slower deterministic internal simplex. |
+| `LP_SOLVER` | Override the soccer-rotation LP-relaxation backend. When unset, the rotation policy tries local HiGHS dual simplex first and falls back to the internal simplex if the fast path is unavailable. |
+| `MIP_LP_ALGO` / `MIP_ALLOW_EXTERNAL_SOLVERS` | Rotation-demo compatibility knobs from the generic DES layer. The soccer formation path does not use MILP/branch-and-bound; it uses continuous LP/IPM allocation plus per-player MPC execution. |
+| `SOCCER_LP_DEBUG` / `SOCCER_SHOW_LP_BOUND` / `SOCCER_GOAL_DEBUG` | Extra LP / goal diagnostics. |
+
+### Learning / Postgres / artifacts
+
+| Flag | Effect |
+|------|--------|
+| `SOCCER_PARALLEL_GAMES` | Parallel games per learning run (1–100). |
+| `SOCCER_PG_TLS_INSECURE` | Encrypt the Postgres wire but skip cert verification (RDS escape hatch). |
+| `SOCCER_PG_CONNECT_MAX_ATTEMPTS` | Postgres connect retry budget. |
+| `SOCCER_ARTIFACTS_PLAYBACK_ONLY` / `SOCCER_ARTIFACTS_WITH_LEARNING` | Artifact-generation modes. |
+| `SOCCER_SITE_SEED` | Deterministic seed for site/artifact generation. |
+
+## Tests
+
+```sh
+./shell cargo test --lib
+```
+## Build lifecycle
+
+The repository shell routes build-producing Cargo commands through
+`scripts/cargo-fresh`. When the soccer/DES source, toolchain, or Cargo build arguments change, it
+uses package- and profile-aware `cargo clean` for only `soccer_engine` and its local `des_engine`
+dependency before compiling the replacement. An identical build reuses the current cache, a debug
+check cannot remove release executables, and a target profile backing a running executable is never
+cleaned or marked current; it is reclaimed by the first matching build after that process exits.
+Incremental compilation is disabled, preventing superseded `dep-graph.bin`,
+`libsoccer_engine-*`, `des_engine*`, and related compiler generations from accumulating
+indefinitely. Direct `cargo ...` remains available when bypassing this lifecycle is intentional.
